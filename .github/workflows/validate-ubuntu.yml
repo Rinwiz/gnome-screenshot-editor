@@ -14,6 +14,9 @@ jobs:
       LIBGL_ALWAYS_SOFTWARE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Install GNOME 46 and test dependencies
         run: |
           sudo apt-get update
@@ -24,7 +27,7 @@ jobs:
       - name: Verify and run unit tests
         run: |
           mkdir -p "$RUNNER_TEMP/validation"
-          git diff --exit-code b38d3288c81943ed6b30d709a4969f05dc9f5443 -- extension po install.sh tests
+          git diff --exit-code f152d7eda8e840e5e6406de4aeee6b5a8bac892a -- extension po install.sh tests
           msgfmt --check -o "$RUNNER_TEMP/validation/es.mo" po/es.po
           gjs -m tests/unit/captureRequests.js | tee "$RUNNER_TEMP/validation/unit.log"
       - name: Run original end-to-end runner
@@ -41,7 +44,11 @@ jobs:
             cp -a "$directory"/shots "$RUNNER_TEMP/validation/english/"
             cp "$directory"/*.log "$RUNNER_TEMP/validation/english/" || true
           done
-          test "$status" = 0
+          if [ "$status" != 0 ]; then
+            find "$TMPDIR" -name e2e.log -exec tail -80 {} \;
+            find "$TMPDIR" -name shell.log -exec tail -50 {} \;
+            exit "$status"
+          fi
           test "$(grep -c '^PASS ' "$RUNNER_TEMP/validation/e2e-output.log")" = 70
           ! grep -Eq '^(FAIL|SKIP) ' "$RUNNER_TEMP/validation/e2e-output.log"
       - name: Check Spanish catalog and native UI
@@ -64,7 +71,11 @@ jobs:
             cp -a "$directory"/shots "$RUNNER_TEMP/validation/spanish/"
             cp "$directory"/*.log "$RUNNER_TEMP/validation/spanish/" || true
           done
-          test "$status" = 0
+          if [ "$status" != 0 ]; then
+            find "$TMPDIR" -name e2e.log -exec tail -80 {} \;
+            find "$TMPDIR" -name shell.log -exec tail -50 {} \;
+            exit "$status"
+          fi
           grep -q '^PASS Spanish native pencil accessible label' "$RUNNER_TEMP/validation/spanish-output.log"
           test "$(LANG=es_ES.UTF-8 LANGUAGE=es TEXTDOMAINDIR="$PWD/extension/locale" gettext -d screenshot-editor@katsarov.info 'Open the Editor by Default')" = 'Abrir el editor por defecto'
           test "$(LANG=es_ES.UTF-8 LANGUAGE=es TEXTDOMAINDIR="$PWD/extension/locale" gettext -d screenshot-editor@katsarov.info 'Initial state of the edit toggle in the screenshot UI')" = 'Estado inicial del botón de edición en la interfaz de captura'
@@ -74,4 +85,4 @@ jobs:
         with:
           name: gnome46-validation
           path: ${{ runner.temp }}/validation/
-          retention-days: 1
+          retention-days: 7
