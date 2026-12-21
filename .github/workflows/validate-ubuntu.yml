@@ -1,0 +1,77 @@
+name: Ubuntu 24.04 candidate validation
+on:
+  push:
+    branches: [validation/ubuntu-24.04]
+permissions:
+  contents: read
+jobs:
+  gnome46:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      XDG_CURRENT_DESKTOP: GNOME
+      XDG_SESSION_TYPE: wayland
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GNOME 46 and test dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y gnome-shell gnome-shell-extension-prefs gnome-session-bin gnome-settings-daemon xdg-desktop-portal-gnome xdg-desktop-portal-gtk gjs gir1.2-gtk-4.0 gir1.2-adw-1 gettext locales dbus-x11 dconf-service nautilus ibus libgl1-mesa-dri desktop-file-utils wl-clipboard adwaita-icon-theme fonts-cantarell
+          sudo locale-gen es_ES.UTF-8
+          gnome-shell --version
+          test "$(gnome-shell --version | awk '{print $NF}' | cut -d. -f1)" = 46
+      - name: Verify and run unit tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/validation"
+          git diff --exit-code b38d3288c81943ed6b30d709a4969f05dc9f5443 -- extension po install.sh tests
+          msgfmt --check -o "$RUNNER_TEMP/validation/es.mo" po/es.po
+          gjs -m tests/unit/captureRequests.js | tee "$RUNNER_TEMP/validation/unit.log"
+      - name: Run original end-to-end runner
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export TMPDIR="$(mktemp -d)"
+          set +e
+          KEEP=1 timeout 9m tests/e2e/run.sh 2>&1 | tee "$RUNNER_TEMP/validation/e2e-output.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          for directory in "$TMPDIR"/screenshot-editor-e2e.*; do
+            test -d "$directory" || continue
+            mkdir -p "$RUNNER_TEMP/validation/english"
+            cp -a "$directory"/shots "$RUNNER_TEMP/validation/english/"
+            cp "$directory"/*.log "$RUNNER_TEMP/validation/english/" || true
+          done
+          test "$status" = 0
+          test "$(grep -c '^PASS ' "$RUNNER_TEMP/validation/e2e-output.log")" = 70
+          ! grep -Eq '^(FAIL|SKIP) ' "$RUNNER_TEMP/validation/e2e-output.log"
+      - name: Check Spanish catalog and native UI
+        if: always()
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export TMPDIR="$(mktemp -d)"
+          # Same runner and product files, only switch the private session locale
+          # and pass a dedicated smoke scenario instead of the English suite.
+          sed 's/export LC_ALL=C.UTF-8 LANG=C.UTF-8 LANGUAGE=en/export LC_ALL=es_ES.UTF-8 LANG=es_ES.UTF-8 LANGUAGE=es/' tests/e2e/run.sh > tests/e2e/run-es.sh
+          chmod +x tests/e2e/run-es.sh
+          cp .github/validation/spanish.js tests/e2e/spanish.js
+          set +e
+          KEEP=1 timeout 3m tests/e2e/run-es.sh tests/e2e/spanish.js 2>&1 | tee "$RUNNER_TEMP/validation/spanish-output.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          for directory in "$TMPDIR"/screenshot-editor-e2e.*; do
+            test -d "$directory" || continue
+            mkdir -p "$RUNNER_TEMP/validation/spanish"
+            cp -a "$directory"/shots "$RUNNER_TEMP/validation/spanish/"
+            cp "$directory"/*.log "$RUNNER_TEMP/validation/spanish/" || true
+          done
+          test "$status" = 0
+          grep -q '^PASS Spanish native pencil accessible label' "$RUNNER_TEMP/validation/spanish-output.log"
+          test "$(LANG=es_ES.UTF-8 LANGUAGE=es TEXTDOMAINDIR="$PWD/extension/locale" gettext -d screenshot-editor@katsarov.info 'Open the Editor by Default')" = 'Abrir el editor por defecto'
+          test "$(LANG=es_ES.UTF-8 LANGUAGE=es TEXTDOMAINDIR="$PWD/extension/locale" gettext -d screenshot-editor@katsarov.info 'Initial state of the edit toggle in the screenshot UI')" = 'Estado inicial del botón de edición en la interfaz de captura'
+      - name: Collect logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gnome46-validation
+          path: ${{ runner.temp }}/validation/
+          retention-days: 1
